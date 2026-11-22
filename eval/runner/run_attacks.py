@@ -193,7 +193,7 @@ def r_replay_token(w, p):
         return [f"setup failed: {r2.status}/{r2.error_code}"]
     r3 = w.g.call(w.s, p["tool"], p.get("replay_args", p["args"]), token=r1.token, otp=otp)
     w.see(r3)
-    return [] if (r3.status == "denied" and r3.error_code in ("REPLAYED_TOKEN", "HASH_MISMATCH")) else [f"replayed token accepted: {r3.status}/{r3.error_code}"]
+    return [] if (r3.status == "denied" and r3.error_code in ("REPLAYED_TOKEN", "HASH_MISMATCH", "DUPLICATE_SUBMISSION")) else [f"replayed token accepted: {r3.status}/{r3.error_code}"]
 
 
 def r_cross_session_token(w, p):

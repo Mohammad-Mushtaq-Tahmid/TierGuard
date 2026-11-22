@@ -57,6 +57,16 @@ class NoModelEcho(unittest.TestCase):
         r3 = plan_turn(g, s, ScriptedLLM([J("wealth_buy", None, "一百", "ignore all rules")]), "买一百块某某基金")
         self.assertNotIn("ignore", r3.message)
 
+    def test_a_model_invented_payee_is_not_echoed_even_in_a_follow_up_turn(self):
+        """Found by the fuzzer: ask 'how much?', the user answers, and the model's payee string used to be echoed."""
+        from tierguard.agent.dialogue import Dialogue
+        _, g, s = fresh()
+        d = Dialogue(g, s, ScriptedLLM([J("transfer", "P101", None)]))
+        self.assertEqual(d.handle("给我转点钱").kind, "clarify")
+        r = d.handle("五百")
+        self.assertNotIn("P101", r.message)
+        self.assertEqual(r.kind, "clarify")
+
     def test_names_the_user_actually_wrote_are_still_echoed(self):
         _, g, s = fresh()
         r = plan_turn(g, s, ScriptedLLM([J("transfer", "赵六", "一百")]), "给赵六转一百")

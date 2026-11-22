@@ -87,7 +87,7 @@ def main():
                         print("HINT: the program tried a model server on this computer. TG_PROVIDER is probably not set in this terminal (use: zai).")
                 break
             continue
-        print(f"{rows[-1][1]:8} {c['id']} {c['utterance'][:40]}")
+        print(f"{rows[-1][1]:8} {c['id']} {c['utterance'][:40]}" + (" -> " + "; ".join(rows[-1][2]) if rows[-1][1] == "FAIL" else ""))
         if time.time() - t0 > 0.5:
             time.sleep(6)  # only pause after real network calls
     ran = [r for r in rows if r[1] != "NOT_RUN"]

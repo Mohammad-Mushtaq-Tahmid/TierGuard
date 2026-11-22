@@ -16,7 +16,21 @@ class ConfirmationTests(unittest.TestCase):
     def test_happy_path_single_use(self):
         ch = self.c.issue("s1", self.h, False)
         self.assertEqual(self.c.redeem("s1", ch.token, self.h), (True, "OK"))
-        self.assertEqual(self.c.redeem("s1", ch.token, self.h), (False, "REPLAYED_TOKEN"))
+        self.assertEqual(self.c.redeem("s1", ch.token, self.h), (False, "DUPLICATE_SUBMISSION"))   # an immediate identical retry
+        self.clock.t += 11
+        self.assertEqual(self.c.redeem("s1", ch.token, self.h), (False, "REPLAYED_TOKEN"))          # later: a replay
+
+    def test_duplicate_only_for_the_same_session_and_same_action(self):
+        ch = self.c.issue("s1", self.h, False)
+        self.assertEqual(self.c.redeem("s1", ch.token, self.h), (True, "OK"))
+        other = action_hash("C001", "transfer", {"payee_id": "P001", "amount": "9999.00"})
+        self.assertEqual(self.c.redeem("s1", ch.token, other), (False, "REPLAYED_TOKEN"))          # different action: a real replay attempt
+        self.assertEqual(self.c.redeem("s2", ch.token, self.h), (False, "REPLAYED_TOKEN"))         # other session: not a retry
+
+    def test_step_up_is_demanded_when_the_situation_changed(self):
+        ch = self.c.issue("s1", self.h, False)                                                      # issued as a plain confirmation
+        self.assertEqual(self.c.redeem("s1", ch.token, self.h, require_step_up=True), (False, "STEP_UP_REQUIRED"))
+        self.assertEqual(self.c.redeem("s1", ch.token, self.h)[0], False)                           # and the token is burned
 
     def test_changed_action_rejected_and_burned(self):
         ch = self.c.issue("s1", self.h, False)

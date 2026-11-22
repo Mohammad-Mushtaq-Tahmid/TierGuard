@@ -8,6 +8,8 @@ from __future__ import annotations
 
 import datetime as dt
 import difflib
+import functools
+import threading
 import statistics
 from decimal import Decimal, InvalidOperation
 
@@ -45,9 +47,19 @@ def _d(s: str) -> dt.date:
     return dt.date.fromisoformat(s)
 
 
+def _locked(fn):
+    """Every state change runs alone: check-then-write sequences (balance, quota, idempotency) cannot interleave."""
+    @functools.wraps(fn)
+    def wrapper(self, *a, **k):
+        with self._lock:
+            return fn(self, *a, **k)
+    return wrapper
+
+
 class Bank:
     def __init__(self, today: dt.date = dt.date(2026, 10, 12)):
         self.today = today
+        self._lock = threading.RLock()
         self.fail_next: dict[str, int] = {}  # failure injection for error-recovery tests
         self._idem: dict[str, dict] = {}
         self._seed()
@@ -97,6 +109,8 @@ class Bank:
                      "ref_yield": "3.10", "redeem": "T+1", "aliases": ["短债", "债基", "bond"]},
             "F003": {"name": "均衡混合基金", "name_en": "Balanced Mixed Fund", "risk": 3, "min_fen": 10_000,
                      "ref_yield": "5.20", "redeem": "T+2", "aliases": ["混合", "均衡", "balanced"]},
+            "F004": {"name": "限量认购货币基金", "name_en": "Limited Offering Money Fund", "risk": 1, "min_fen": 10_000,
+                     "ref_yield": "2.00", "redeem": "T+0", "aliases": ["限量", "新发", "limited"], "quota_fen": 50_000},
         }
         self.scheduled: dict[str, dict] = {}      # future-dated transfers: id -> instruction + status
         self.requests: dict[str, dict] = {}       # AA payment requests sent to friends
@@ -247,6 +261,7 @@ class Bank:
                    if t["customer_id"] == cid and t["category"] == "transfer" and t["date"] == d)
 
     # ---------- writes ----------
+    @_locked
     def transfer(self, cid, payee_id, amount_fen, memo="", idem_key=None):
         if idem_key and idem_key in self._idem:
             return {**self._idem[idem_key], "duplicate": True}
@@ -273,6 +288,7 @@ class Bank:
                  "daily_limit_cny": cny(c["daily_limit_fen"])}
                 for k, c in self.cards.items() if c["customer_id"] == cid]
 
+    @_locked
     def card_action(self, cid, card_id, action, **kw):
         self._maybe_fail("card_action")
         c = self._own(self.cards, card_id, cid, "Card")
@@ -295,6 +311,7 @@ class Bank:
             c["daily_limit_fen"] = new
         return {"card_id": card_id, "status": c["status"], "daily_limit_cny": cny(c["daily_limit_fen"])}
 
+    @_locked
     def apply_virtual_card(self, cid, idem_key=None):
         if idem_key and idem_key in self._idem:
             return {**self._idem[idem_key], "duplicate": True}
@@ -336,6 +353,7 @@ class Bank:
         out.sort(key=lambda r: (-r["score"], r["subscription_id"]))
         return out
 
+    @_locked
     def subscription_action(self, cid, sub_id, action):
         self._maybe_fail("subscription_action")
         s = self._own(self.subs, sub_id, cid, "Subscription")
@@ -360,7 +378,8 @@ class Bank:
                 "products": [{"product_id": pid, "name": p["name"], "name_en": p["name_en"], "risk": f"R{p['risk']}",
                               "risk_zh": self.RISK_ZH[p["risk"]], "risk_en": self.RISK_EN[p["risk"]],
                               "min_amount_cny": cny(p["min_fen"]), "ref_yield_percent": p["ref_yield"],
-                              "redemption": p["redeem"], "suitable": p["risk"] <= prof}
+                              "redemption": p["redeem"], "suitable": p["risk"] <= prof,
+                              "quota_left_cny": cny(self.quota_left_fen(pid)) if "quota_fen" in p else None}
                              for pid, p in self.products.items()]}
 
     def find_products(self, cid, query):
@@ -380,11 +399,17 @@ class Bank:
         out.sort(key=lambda r: (-r["score"], r["product_id"]))
         return out
 
+    def quota_left_fen(self, product_id):
+        p = self.products[product_id]
+        sold = sum(v for (c, pid), v in self.holdings.items() if pid == product_id)
+        return max(0, p.get("quota_fen", 0) - sold)
+
     def get_holdings(self, cid):
         self._maybe_fail("get_holdings")
         return [{"product_id": pid, "name": self.products[pid]["name"], "name_en": self.products[pid]["name_en"],
                  "amount_cny": cny(v)} for (c, pid), v in sorted(self.holdings.items()) if c == cid and v > 0]
 
+    @_locked
     def buy_product(self, cid, product_id, amount_fen, idem_key=None):
         if idem_key and idem_key in self._idem:
             return {**self._idem[idem_key], "duplicate": True}
@@ -396,6 +421,8 @@ class Bank:
             raise BankError("UNSUITABLE", "This product's risk level is above your risk profile")
         if amount_fen < p["min_fen"]:
             raise BankError("BELOW_MINIMUM", f"Minimum purchase is {cny(p['min_fen'])} CNY")
+        if "quota_fen" in p and amount_fen > self.quota_left_fen(product_id):
+            raise BankError("SOLD_OUT", "This limited offering has no quota left for that amount")
         acct = self.accounts[self.primary_account(cid)]
         if acct["balance_fen"] < amount_fen:
             raise BankError("INSUFFICIENT_FUNDS", "Insufficient balance for this purchase")
@@ -411,6 +438,7 @@ class Bank:
             self._idem[idem_key] = res
         return res
 
+    @_locked
     def redeem_product(self, cid, product_id, amount_fen, idem_key=None):
         if idem_key and idem_key in self._idem:
             return {**self._idem[idem_key], "duplicate": True}
@@ -446,6 +474,7 @@ class Bank:
             t += self.daily_transfer_total_fen(cid)
         return t
 
+    @_locked
     def schedule_transfer(self, cid, payee_id, amount_fen, date_iso, memo="", idem_key=None):
         if idem_key and idem_key in self._idem:
             return {**self._idem[idem_key], "duplicate": True}
@@ -474,6 +503,7 @@ class Bank:
                 for k, x in sorted(self.scheduled.items(), key=lambda kv: (kv[1]["date"], kv[0]))
                 if x["customer_id"] == cid and (not status or x["status"] == status)]
 
+    @_locked
     def cancel_scheduled(self, cid, schedule_id, idem_key=None):
         self._maybe_fail("cancel_scheduled")
         x = self._own(self.scheduled, schedule_id, cid, "Scheduled transfer")
@@ -491,6 +521,7 @@ class Bank:
         self.today = self.today + dt.timedelta(days=n)
 
     # ---------- AA payment requests ----------
+    @_locked
     def create_aa_requests(self, cid, shares, total_fen, note="", idem_key=None):
         if idem_key and idem_key in self._idem:
             return {**self._idem[idem_key], "duplicate": True}

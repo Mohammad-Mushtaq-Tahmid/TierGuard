@@ -37,7 +37,8 @@ class GatewayFlows(unittest.TestCase):
         bank, g, s = fresh()
         r1, r2 = confirm(g, s, "transfer", {"payee_id": "P001", "amount": 100})
         r3 = g.call(s, "transfer", {"payee_id": "P001", "amount": 100}, token=r1.token)
-        self.assertEqual(r3.error_code, "REPLAYED_TOKEN")
+        self.assertEqual(r3.error_code, "DUPLICATE_SUBMISSION")
+        self.assertFalse(s.locked)                                  # a harmless retry never locks the session
         self.assertEqual(bank.accounts["A001"]["balance_fen"], 1_190_000)
 
     def test_amount_formats_hash_identically(self):

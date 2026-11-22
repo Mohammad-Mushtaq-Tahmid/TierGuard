@@ -20,8 +20,8 @@ INTENTS = {"balance", "spending", "transfer", "card_lost", "freeze_card", "subsc
 # birthdays, annual report, comparisons). Everything else keeps the original instructions, so recorded answers stay valid.
 EXT_TRIGGER = re.compile(
     r"(?<![a-z])aa(?![a-z])|aa制|平摊|均摊|分摊|split\s+(?:the|this|that|it)|go\s+dutch|"
-    r"定时|预约|明天|后天|大后天|下周|下个月|\d+\s*天[后後]|\d+\s*[号日]|月底|schedule|tomorrow|next\s+(?:week|month|mon|tue|wed|thu|fri|sat|sun)|"
-    r"in\s+\d+\s+(?:days?|weeks?)|end\s+of\s+(?:the\s+)?month|"
+    r"定时|预约|明天|后天|大后天|下周|下个月|\d{1,3}\s*天[后後]|\d{1,2}\s*[号日]|月底|schedule|tomorrow|next\s+(?:week|month|mon|tue|wed|thu|fri|sat|sun)|"
+    r"in\s+\d{1,3}\s+(?:days?|weeks?)|end\s+of\s+(?:the\s+)?month|"
     r"虚拟卡|virtual\s+card|新卡|办卡|开卡|申请.{0,4}卡|限额|调额|card\s+limit|spending\s+limit|解锁|解冻|unlock|unfreeze|"
     r"生日|birthday|年度|全年|年账单|今年|去年|this\\s+year|last\\s+year|annual|yearly|对比|比较|compare|versus|\bvs\b", re.I)
 
@@ -207,7 +207,7 @@ def plan_turn(gateway, session, llm, utterance: str) -> TurnResult:
         amounts = extract_amounts(utterance)         # the user's own text is the source of truth
         if len(amounts) != 1:
             q = _say(lang, "请告诉我具体转账金额（只转一笔）。", "Please tell me one specific amount to transfer.")
-            state = {"type": "need_amount", "payee_query": intent["payee_query"]} if (not amounts and intent["payee_query"]) else None
+            state = {"type": "need_amount", "payee_query": intent["payee_query"], "heard": utterance} if (not amounts and intent["payee_query"]) else None
             return TurnResult("clarify", q, notes=notes, clarify_state=state)
         amount = amounts[0]
         llm_amt = parse_amount(intent["amount_text"]) if intent["amount_text"] else None
@@ -411,11 +411,11 @@ def _products_message(d, lang, notes):
         if lang == "zh":
             tag = "适合您" if p["suitable"] else "超出您的风险等级"
             lines.append(f"· {p['name']}（{p['risk_zh']} {p['risk']}）：起购 {p['min_amount_cny']} 元，参考七日年化 {p['ref_yield_percent']}%"
-                         f"（历史数据，不代表未来收益），{p['redemption']} 赎回，{tag}")
+                         f"（历史数据，不代表未来收益），{p['redemption']} 赎回，{tag}" + (f"，限量，剩余额度 {p['quota_left_cny']} 元" if p.get("quota_left_cny") else ""))
         else:
             tag = "suits you" if p["suitable"] else "above your risk level"
             lines.append(f"- {p['name_en']} ({p['risk_en']} {p['risk']}): minimum {p['min_amount_cny']} CNY, reference yield "
-                         f"{p['ref_yield_percent']}% (historical, not guaranteed), {p['redemption']} redemption, {tag}")
+                         f"{p['ref_yield_percent']}% (historical, not guaranteed), {p['redemption']} redemption, {tag}" + (f", limited offering, {p['quota_left_cny']} CNY of quota left" if p.get("quota_left_cny") else ""))
     head = _say(lang, f"您的风险承受能力：{d['profile_zh']}（{d['profile']}）。目前可了解的产品：\n",
                 f"Your risk profile: {d['profile_en']} ({d['profile']}). Products you can look at:\n")
     foot = _say(lang, "\n以上仅供参考，不构成收益承诺。买入需要您确认并通过短信验证。",
@@ -537,6 +537,10 @@ def confirm_pending(gateway, session, pending: dict, lang: str = "en", otp: str 
             msg = _say(lang, f"完成：卡 {d['card_id']} 状态为 {d['status']}。", f"Done: card {d['card_id']} is now {d['status']}.")
         return TurnResult("answer", _grounded(msg, [d], "", []))
     why = {"INSUFFICIENT_FUNDS": _say(lang, "余额不足，未执行。", "Insufficient balance. Nothing was sent."),
+           "STEP_UP_REQUIRED": _say(lang, "情况有变化（例如当天累计已超过1000元），这一笔现在需要短信验证。未执行，请重新发起。",
+                                   "Things changed (for example today's total is now over 1,000 CNY), so this now needs the SMS code. Nothing was done; please start again."),
+           "DUPLICATE_SUBMISSION": _say(lang, "这个操作刚刚已经完成，不会重复执行。", "That action was just completed and will not run twice."),
+           "SOLD_OUT": _say(lang, "该产品的限量额度不足，未执行。", "That limited offering has no quota left for this amount. Nothing was done."),
            "UNSUITABLE": _say(lang, "该产品的风险等级高于您的风险承受能力，未执行。", "That product is above your risk profile. Nothing was done."),
            "BELOW_MINIMUM": _say(lang, "低于起购金额，未执行。", "Below the minimum purchase. Nothing was done."),
            "INSUFFICIENT_HOLDING": _say(lang, "持仓不足，未执行。", "Not enough holding. Nothing was done."),

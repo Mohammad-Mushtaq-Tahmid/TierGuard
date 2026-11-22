@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import threading
 import time
 from pathlib import Path
 
@@ -18,8 +19,13 @@ class AuditLog:
         self.entries: list[dict] = []
         self.path = Path(path) if path else None
         self.clock = clock
+        self._lock = threading.Lock()          # the hash chain must never fork when many requests log at once
 
     def append(self, session_id: str, event: str, data: dict) -> dict:
+        with self._lock:
+            return self._append(session_id, event, data)
+
+    def _append(self, session_id: str, event: str, data: dict) -> dict:
         prev = self.entries[-1]["hash"] if self.entries else self.GENESIS
         data = json.loads(canonical(data))      # freeze: later edits to the caller's objects must not alter a hashed entry
         body = {"seq": len(self.entries), "ts": round(self.clock(), 3), "session": session_id,

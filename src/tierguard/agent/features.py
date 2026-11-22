@@ -205,6 +205,9 @@ def aa_flow(gateway, session, lang, it, intent, utterance, notes):
     total_fen = int(total * 100)
     low = utterance.casefold()
     names = [n for n in intent.get("names", []) if n.casefold() in low]          # only people the user actually named
+    pq = intent.get("payee_query")                                               # models sometimes put the one friend here instead
+    if it == "aa_collect" and pq and pq.casefold() in low and pq.casefold() not in [n.casefold() for n in names]:
+        names.append(pq)
     if it == "aa_collect":
         if not names:
             return TurnResult("clarify", _say(lang, "要向谁收款？请告诉我他们的名字。", "Who should I ask for their share? Please give me their names."), notes=notes)

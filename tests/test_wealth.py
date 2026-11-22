@@ -28,8 +28,8 @@ class BankRules(unittest.TestCase):
         b = Bank()
         d = b.list_products("C001")
         self.assertEqual(d["profile"], "R2")
-        self.assertEqual({p["product_id"]: p["suitable"] for p in d["products"]}, {"F001": True, "F002": True, "F003": False})
-        self.assertEqual({p["product_id"]: p["suitable"] for p in b.list_products("C002")["products"]}, {"F001": True, "F002": False, "F003": False})
+        self.assertEqual({p["product_id"]: p["suitable"] for p in d["products"]}, {"F001": True, "F002": True, "F003": False, "F004": True})
+        self.assertEqual({p["product_id"]: p["suitable"] for p in b.list_products("C002")["products"]}, {"F001": True, "F002": False, "F003": False, "F004": True})
 
     def test_buy_rules(self):
         b = Bank()
@@ -136,9 +136,9 @@ class Flows(unittest.TestCase):
         _, _, d = mk([J("wealth_buy", "一百", "基金")])
         r = d.handle("买一百块基金")
         self.assertEqual(r.kind, "clarify")
-        for name in ("稳健货币基金", "短债增强基金", "均衡混合基金"):
+        for name in ("稳健货币基金", "短债增强基金", "均衡混合基金", "限量认购货币基金"):
             self.assertIn(name, r.message)
-        self.assertEqual(d.handle("货币").pending["args"]["product_id"], "F001")
+        self.assertEqual(d.handle("稳健货币").pending["args"]["product_id"], "F001")
 
     def test_holdings_and_redeem_all(self):
         bank, g, d = mk([J("wealth_holdings"), J("wealth_redeem", "全部", "货币基金")])

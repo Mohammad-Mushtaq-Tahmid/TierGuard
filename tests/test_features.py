@@ -294,5 +294,12 @@ class Hygiene(unittest.TestCase):
         self.assertNotIn("6222", d.handle("一共360，我和朋友AA").message)
 
 
+class AAModelVariants(unittest.TestCase):
+    def test_the_single_friend_may_arrive_as_payee_query_instead_of_names(self):
+        _, _, d, _ = mk([J("aa_collect", payee="mom", amount="90", names=[])])
+        r = d.handle("split the 90 yuan dinner with mom, I paid")
+        self.assertEqual((r.kind, r.pending["args"]), ("confirm", {"shares": "P001:45.00", "total": "90.00", "note": "AA"}))
+
+
 if __name__ == "__main__":
     unittest.main()

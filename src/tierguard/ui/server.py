@@ -7,6 +7,7 @@ import ipaddress
 import json
 import os
 import secrets
+import socket
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -189,8 +190,9 @@ class App:
                     "sms": d.demo_sms() if (d.awaiting_otp and self.demo_sms) else None, "mode": self.mode}, 200
 
 
-def make_handler(app: App, limiter: RateLimiter):
+def make_handler(app: App, limiter: RateLimiter, request_timeout: float = 15.0):
     class H(BaseHTTPRequestHandler):
+        timeout = request_timeout          # a client that stalls is cut off instead of holding a thread forever
         def log_message(self, *a):
             pass
 
@@ -232,7 +234,14 @@ def make_handler(app: App, limiter: RateLimiter):
             return True
 
         def _body(self):
-            n = int(self.headers.get("Content-Length") or 0)
+            try:
+                n = int(self.headers.get("Content-Length") or 0)
+            except ValueError:
+                self._json({"error": "bad content-length"}, 400)
+                return None
+            if n < 0:
+                self._json({"error": "bad content-length"}, 400)
+                return None
             if n > MAX_BODY:
                 self._json({"error": "body too large"}, 413)
                 return None
@@ -241,7 +250,7 @@ def make_handler(app: App, limiter: RateLimiter):
                 if not isinstance(obj, dict):
                     raise ValueError
                 return obj
-            except ValueError:
+            except (ValueError, RecursionError):          # includes absurdly nested JSON
                 self._json({"error": "bad json"}, 400)
                 return None
 
@@ -278,11 +287,43 @@ def make_handler(app: App, limiter: RateLimiter):
     return H
 
 
-def make_server(llm, host="127.0.0.1", port=8000, mode="custom", demo_sms=True, rate=(20, 0.5)):
+class BoundedServer(ThreadingHTTPServer):
+    """Threaded server with a hard cap on simultaneous connections: extra connections get a 503 and are closed at once."""
+    daemon_threads = True
+    request_queue_size = 256          # the default (5) resets clients when many arrive at once
+
+    def __init__(self, addr, handler, max_connections=64):
+        super().__init__(addr, handler)
+        self._slots = threading.BoundedSemaphore(max_connections)
+
+    def process_request(self, request, client_address):
+        if not self._slots.acquire(blocking=False):
+            try:
+                request.sendall(b"HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+                request.shutdown(socket.SHUT_WR)
+                request.settimeout(0.3)
+                try:
+                    request.recv(65536)            # read what the client already sent: closing with unread data makes Windows reset the connection
+                except OSError:
+                    pass
+            except OSError:
+                pass
+            self.shutdown_request(request)
+            return
+        super().process_request(request, client_address)
+
+    def process_request_thread(self, request, client_address):
+        try:
+            super().process_request_thread(request, client_address)
+        finally:
+            self._slots.release()
+
+
+def make_server(llm, host="127.0.0.1", port=8000, mode="custom", demo_sms=True, rate=(20, 0.5), max_connections=64, request_timeout=15.0):
     if host != "localhost" and not ipaddress.ip_address(host).is_loopback:
         raise ValueError("refusing to bind a non-loopback address: this demo server has no authentication or TLS")
     app = App(llm, mode, demo_sms)
-    srv = ThreadingHTTPServer((host, port), make_handler(app, RateLimiter(*rate)))
+    srv = BoundedServer((host, port), make_handler(app, RateLimiter(*rate), request_timeout), max_connections)
     srv.daemon_threads = True
     app.allowed_hosts = {f"127.0.0.1:{srv.server_port}", f"localhost:{srv.server_port}", f"[::1]:{srv.server_port}"}
     srv.app = app

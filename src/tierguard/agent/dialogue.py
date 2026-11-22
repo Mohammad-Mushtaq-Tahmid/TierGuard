@@ -24,6 +24,7 @@ ORD_ZH = {"第一个": 0, "第一": 0, "一": 0, "1": 0, "第二个": 1, "第二
           "三": 2, "3": 2, "第一张": 0, "第二张": 1, "第三张": 2, "第一笔": 0, "第二笔": 1, "第三笔": 2}
 ORD_EN = {"first": 0, "1st": 0, "second": 1, "2nd": 1, "third": 2, "3rd": 2}
 MAX_OTP_TRIES = 3
+MAX_TEXT = 2000
 SKIP = {"跳过", "跳过这个", "下一个", "skip", "next", "skip this", "skip it"}
 HUMAN = {"转人工", "人工", "人工客服", "找人工", "human", "a human", "agent", "talk to a human", "speak to a human"}
 
@@ -79,7 +80,9 @@ class Dialogue:
         self.lang = "en"
         self.plan = None             # the multi-step plan in progress (agent/planner.py)
         self.plan_view = None        # last plan state shown to the user (kept after the plan ends)
-        self.handoff = False         # a human has taken over: the agent stops acting
+        self.handoff = False
+        self.just_done = False       # the previous turn finished an action: a repeated 'yes' must not run it again
+        self.last_done_msg = ""         # a human has taken over: the agent stops acting
 
     # ---- demo helper: the simulated SMS inbox (never returned by the gateway itself) ----
     def demo_sms(self):
@@ -99,6 +102,7 @@ class Dialogue:
         return r
 
     def _handle(self, text: str) -> TurnResult:
+        text = text[:MAX_TEXT]                      # a message is never longer than this, whatever the channel
         raw = text
         text = sanitize(raw)
         if CJK.search(text):
@@ -121,6 +125,10 @@ class Dialogue:
         t = norm(text)
         prefix = ""
 
+        if t in YES and self.just_done and not self.pending and not (self.plan and self.plan.stage in ("preview", "offer", "undo_offer")):
+            return TurnResult("answer", _say(lang, "（这个操作已经完成，不会重复执行。）", "(That action is already done and will not run twice.) ") + self.last_done_msg)
+        if t not in YES:
+            self.just_done = False
         if self.handoff:
             return TurnResult("answer", _say(lang, "本会话已转人工客服，自动操作已暂停。点击“重置演示”可重新开始。",
                                             "This session was handed to a person; automatic actions are paused. Use 'Reset demo' to start again."))
@@ -237,6 +245,8 @@ class Dialogue:
             r.kind = "confirm"
             return r
         self._reset()    # executed, or failed for good (expired / no funds / bank down): the token is spent
+        if r.kind == "answer":
+            self.just_done, self.last_done_msg = True, r.message
         if self.plan and self.plan.stage == "executing":
             return self._finish(self.plan.step_done(r, pending))
         return r

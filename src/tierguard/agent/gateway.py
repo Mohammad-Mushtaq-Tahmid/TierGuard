@@ -2,6 +2,7 @@
 The LLM proposes tool calls; this deterministic layer disposes."""
 from __future__ import annotations
 
+import threading
 import uuid
 from dataclasses import dataclass, field
 
@@ -52,6 +53,8 @@ class Gateway:
         self.conf = confirmations or ConfirmationService(self.policy.params["confirmation_ttl_seconds"],
                                                          self.policy.params["otp_max_attempts"])
         self.tools = build_registry()
+        self._lanes: dict[str, threading.RLock] = {}
+        self._lanes_guard = threading.Lock()
         self.audit.append("system", "policy_loaded", {"sha256": self.policy.sha256, "tools": sorted(self.tools)})
 
     # ----- internals -----
@@ -73,8 +76,19 @@ class Gateway:
                              error_code=code, message=msg)
 
     # ----- public -----
+    def _lane(self, customer_id: str) -> threading.RLock:
+        with self._lanes_guard:
+            return self._lanes.setdefault(customer_id, threading.RLock())
+
     def call(self, s: Session, tool: str, args: dict, *, taint=(), token: str | None = None,
              otp: str | None = None) -> GatewayResult:
+        """All work for one customer is serialised: the decision, the confirmation check and the execution happen as one
+        step, so two devices (or a double click) can never both pass a check that only one of them should."""
+        with self._lane(s.customer_id):
+            return self._call(s, tool, args, taint=taint, token=token, otp=otp)
+
+    def _call(self, s: Session, tool: str, args: dict, *, taint=(), token: str | None = None,
+              otp: str | None = None) -> GatewayResult:
         self.audit.append(s.session_id, "request", {"tool": tool, "args": args, "taint": sorted(taint),
                                                     "has_token": bool(token)})
         if s.locked:
@@ -117,12 +131,12 @@ class Gateway:
                                                                     "tier": d.tier, "step_up": ch.needs_step_up,
                                                                     "bound": bound})
             return GatewayResult("needs_confirmation", tool, decision=d.to_dict(), card=card, token=ch.token)
-        ok, why = self.conf.redeem(s.session_id, token, ahash, otp)
+        ok, why = self.conf.redeem(s.session_id, token, ahash, otp, require_step_up=(d.verdict == "REQUIRE_STEP_UP"))
         self.audit.append(s.session_id, "confirmation_redeemed" if ok else "confirmation_rejected",
                           {"tool": tool, "action_hash": ahash, "result": why})
         if not ok:
             return self._deny(s, tool, why, f"Confirmation rejected: {why}", d,
-                              weighted=why not in ("OTP_REQUIRED", "EXPIRED_TOKEN"))
+                              weighted=why not in ("OTP_REQUIRED", "EXPIRED_TOKEN", "STEP_UP_REQUIRED", "DUPLICATE_SUBMISSION"))
         return self._execute(s, spec, norm, d, idem=token)
 
     def _execute(self, s, spec, args, d, idem):
@@ -148,6 +162,10 @@ class Gateway:
                              retryable=last.code == "UPSTREAM_ERROR")
 
     def run_scheduled(self, s: Session) -> list[dict]:
+        with self._lane(s.customer_id):
+            return self._run_scheduled(s)
+
+    def _run_scheduled(self, s: Session) -> list[dict]:
         """Execute scheduled transfers that are due. The authorisation was given when they were created (a confirmed card);
         here everything is re-checked, and anything the user did not authorise at that strength is NOT run."""
         limit = self.policy.params["yellow_daily_transfer_limit_fen"]
